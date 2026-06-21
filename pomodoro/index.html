@@ -1,0 +1,265 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<title>Pomodoro</title>
+<style>
+  :root {
+    --work: #c4998e;
+    --break: #5f918b;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    min-height: 100vh;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-family: 'Segoe UI', system-ui, sans-serif;
+    background: linear-gradient(135deg, #2b2d42, #1d1f33);
+    color: #fff;
+    transition: background 0.6s ease;
+  }
+  body.break-mode {
+    background: linear-gradient(135deg, #11342f, #1d3330);
+  }
+  .card {
+    text-align: center;
+    background: rgba(255,255,255,0.06);
+    border-radius: 24px;
+    padding: 48px 56px;
+    box-shadow: 0 20px 60px rgba(0,0,0,0.4);
+    backdrop-filter: blur(6px);
+  }
+  .mode {
+    font-size: 14px;
+    letter-spacing: 3px;
+    text-transform: uppercase;
+    opacity: 0.7;
+    margin-bottom: 8px;
+  }
+  .timer {
+    font-size: 86px;
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+    margin: 0 0 24px;
+    color: var(--work);
+    transition: color 0.4s ease;
+  }
+  body.break-mode .timer { color: var(--break); }
+  .ring {
+    width: 260px;
+    height: 260px;
+    margin: 0 auto 24px;
+    position: relative;
+  }
+  .ring svg { transform: rotate(-90deg); }
+  .ring circle {
+    fill: none;
+    stroke-width: 10;
+  }
+  .ring .bg { stroke: rgba(255,255,255,0.1); }
+  .ring .progress {
+    stroke: var(--work);
+    stroke-linecap: round;
+    transition: stroke-dashoffset 1s linear, stroke 0.4s ease;
+  }
+  body.break-mode .ring .progress { stroke: var(--break); }
+  .ring .center {
+    position: absolute;
+    top: 0; left: 0; right: 0; bottom: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+  }
+  .buttons { display: flex; gap: 12px; justify-content: center; margin-top: 8px; }
+  button {
+    border: none;
+    border-radius: 12px;
+    padding: 12px 24px;
+    font-size: 16px;
+    cursor: pointer;
+    font-weight: 600;
+    transition: transform 0.15s ease, opacity 0.15s ease;
+  }
+  button:active { transform: scale(0.95); }
+  #toggle { background: var(--work); color: #fff; }
+  body.break-mode #toggle { background: var(--break); }
+  #reset { background: rgba(255,255,255,0.15); color: #fff; }
+  #skip { background: rgba(255,255,255,0.15); color: #fff; }
+  .stats {
+    margin-top: 24px;
+    font-size: 14px;
+    opacity: 0.75;
+  }
+  .pomodoro-dots {
+    margin-top: 8px;
+    display: flex;
+    gap: 6px;
+    justify-content: center;
+  }
+  .dot {
+    width: 10px;
+    height: 10px;
+    border-radius: 50%;
+    background: rgba(255,255,255,0.2);
+  }
+  .dot.filled { background: var(--work); }
+</style>
+</head>
+<body>
+  <div class="card">
+    <div class="mode" id="modeLabel">Enfoque</div>
+    <div class="ring">
+      <svg width="260" height="260">
+        <circle class="bg" cx="130" cy="130" r="115"></circle>
+        <circle class="progress" id="progressCircle" cx="130" cy="130" r="115"></circle>
+      </svg>
+      <div class="center">
+        <div class="timer" id="timer">25:00</div>
+      </div>
+    </div>
+    <div class="buttons">
+      <button id="toggle">Iniciar</button>
+      <button id="skip">Saltar</button>
+      <button id="reset">Reiniciar</button>
+    </div>
+    <div class="stats">Pomodoros completados: <span id="count">0</span></div>
+    <div class="pomodoro-dots" id="dots"></div>
+  </div>
+
+<script>
+  const WORK_MIN = 25;
+  const SHORT_BREAK_MIN = 5;
+  const LONG_BREAK_MIN = 15;
+  const CYCLES_BEFORE_LONG_BREAK = 4;
+
+  const timerEl = document.getElementById('timer');
+  const modeLabel = document.getElementById('modeLabel');
+  const toggleBtn = document.getElementById('toggle');
+  const skipBtn = document.getElementById('skip');
+  const resetBtn = document.getElementById('reset');
+  const countEl = document.getElementById('count');
+  const dotsEl = document.getElementById('dots');
+  const progressCircle = document.getElementById('progressCircle');
+  const circumference = 2 * Math.PI * 115;
+  progressCircle.style.strokeDasharray = circumference;
+
+  let mode = 'work'; // 'work' | 'short' | 'long'
+  let totalSeconds = WORK_MIN * 60;
+  let secondsLeft = totalSeconds;
+  let running = false;
+  let intervalId = null;
+  let completedPomodoros = 0;
+
+  function beep() {
+    const ctx = new (window.AudioContext || window.webkitAudioContext)();
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.frequency.value = 880;
+    gain.gain.setValueAtTime(0.2, ctx.currentTime);
+    osc.start();
+    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.8);
+    osc.stop(ctx.currentTime + 0.8);
+  }
+
+  function formatTime(s) {
+    const m = Math.floor(s / 60).toString().padStart(2, '0');
+    const sec = (s % 60).toString().padStart(2, '0');
+    return `${m}:${sec}`;
+  }
+
+  function updateDisplay() {
+    timerEl.textContent = formatTime(secondsLeft);
+    const fraction = secondsLeft / totalSeconds;
+    progressCircle.style.strokeDashoffset = circumference * (1 - fraction);
+    document.title = `${formatTime(secondsLeft)} - ${mode === 'work' ? 'Enfoque' : 'Descanso'}`;
+  }
+
+  function renderDots() {
+    dotsEl.innerHTML = '';
+    for (let i = 0; i < CYCLES_BEFORE_LONG_BREAK; i++) {
+      const dot = document.createElement('div');
+      dot.className = 'dot' + (i < completedPomodoros % CYCLES_BEFORE_LONG_BREAK ? ' filled' : '');
+      dotsEl.appendChild(dot);
+    }
+  }
+
+  function setMode(newMode) {
+    mode = newMode;
+    document.body.classList.toggle('break-mode', mode !== 'work');
+    if (mode === 'work') {
+      modeLabel.textContent = 'Enfoque';
+      totalSeconds = WORK_MIN * 60;
+    } else if (mode === 'short') {
+      modeLabel.textContent = 'Descanso corto';
+      totalSeconds = SHORT_BREAK_MIN * 60;
+    } else {
+      modeLabel.textContent = 'Descanso largo';
+      totalSeconds = LONG_BREAK_MIN * 60;
+    }
+    secondsLeft = totalSeconds;
+    updateDisplay();
+  }
+
+  function tick() {
+    secondsLeft--;
+    if (secondsLeft < 0) {
+      handlePhaseEnd();
+      return;
+    }
+    updateDisplay();
+  }
+
+  function handlePhaseEnd() {
+    beep();
+    if (mode === 'work') {
+      completedPomodoros++;
+      countEl.textContent = completedPomodoros;
+      renderDots();
+      const nextMode = completedPomodoros % CYCLES_BEFORE_LONG_BREAK === 0 ? 'long' : 'short';
+      setMode(nextMode);
+    } else {
+      setMode('work');
+    }
+    running = false;
+    toggleBtn.textContent = 'Iniciar';
+    clearInterval(intervalId);
+  }
+
+  function start() {
+    running = true;
+    toggleBtn.textContent = 'Pausar';
+    intervalId = setInterval(tick, 1000);
+  }
+
+  function pause() {
+    running = false;
+    toggleBtn.textContent = 'Iniciar';
+    clearInterval(intervalId);
+  }
+
+  toggleBtn.addEventListener('click', () => {
+    if (running) pause(); else start();
+  });
+
+  skipBtn.addEventListener('click', () => {
+    clearInterval(intervalId);
+    handlePhaseEnd();
+  });
+
+  resetBtn.addEventListener('click', () => {
+    clearInterval(intervalId);
+    running = false;
+    toggleBtn.textContent = 'Iniciar';
+    setMode('work');
+  });
+
+  setMode('work');
+  renderDots();
+</script>
+</body>
+</html>
